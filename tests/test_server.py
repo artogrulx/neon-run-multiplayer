@@ -1,0 +1,176 @@
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import server  # noqa: E402
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+class LobbyTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.lobby = server.Lobby(clock=self.clock)
+
+    def join(self, name="Sam", room="lobby", address="1.1.1.1", **extra):
+        return self.lobby.join(dict(name=name, room=room, **extra), address)
+
+    def test_join_returns_credentials_and_defaults(self):
+        me = self.join(room="")
+        self.assertEqual(me["room"], "lobby")
+        self.assertTrue(me["token"])
+        self.assertEqual(me["players"], [])
+
+    def test_state_requires_the_right_token(self):
+        me = self.join()
+        with self.assertRaises(server.ApiError) as bad:
+            self.lobby.state({"id": me["id"], "token": "wrong", "x": 1, "z": 1})
+        self.assertEqual(bad.exception.status, 401)
+        with self.assertRaises(server.ApiError):
+            self.lobby.state({"id": "1", "token": me["token"]})
+
+    def test_players_see_each_other_but_not_tokens(self):
+        a, b = self.join("Ann"), self.join("Bob")
+        self.clock.t += 1
+        self.lobby.state({"id": a["id"], "token": a["token"], "x": 5, "y": 1, "z": 7, "h": 0.5, "speed": 20, "points": 99})
+        seen = self.lobby.state({"id": b["id"], "token": b["token"], "x": 0, "z": 0})["players"]
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["name"], "Ann")
+        self.assertEqual((seen[0]["x"], seen[0]["z"], seen[0]["points"]), (5.0, 7.0, 99))
+        self.assertNotIn("token", seen[0])
+
+    def test_rooms_are_separate(self):
+        a, b = self.join("Ann", room="red"), self.join("Bob", room="blue")
+        self.assertEqual(self.lobby.state({"id": a["id"], "token": a["token"]})["players"], [])
+        self.assertEqual(self.lobby.state({"id": b["id"], "token": b["token"]})["players"], [])
+
+    def test_idle_players_disappear(self):
+        a, b = self.join("Ann"), self.join("Bob")
+        self.clock.t += 4
+        self.lobby.state({"id": b["id"], "token": b["token"]})
+        self.clock.t += 4
+        self.lobby.state({"id": b["id"], "token": b["token"]})
+        with self.assertRaises(server.ApiError):
+            self.lobby.state({"id": a["id"], "token": a["token"]})
+        self.assertEqual(self.lobby.stats(), {"rooms": 1, "players": 1})
+
+    def test_leave_removes_player_and_empty_room(self):
+        a = self.join()
+        self.assertEqual(self.lobby.leave({"id": a["id"], "token": a["token"]}), {"ok": True})
+        self.assertEqual(self.lobby.stats(), {"rooms": 0, "players": 0})
+        self.assertEqual(self.lobby.leave({"id": a["id"], "token": "nope"}), {"ok": True})
+
+    def test_room_capacity(self):
+        for i in range(server.MAX_PLAYERS_PER_ROOM):
+            self.join(f"P{i}", address=f"10.0.0.{i}")
+        with self.assertRaises(server.ApiError) as full:
+            self.join("Late", address="10.0.1.1")
+        self.assertEqual(full.exception.status, 409)
+
+    def test_room_limit(self):
+        for i in range(server.MAX_ROOMS):
+            self.join("P", room=f"r{i}", address=f"10.1.{i}.1")
+        with self.assertRaises(server.ApiError) as busy:
+            self.join("P", room="extra", address="10.2.0.1")
+        self.assertEqual(busy.exception.status, 503)
+
+    def test_join_rate_limit_per_address(self):
+        for i in range(server.JOINS_PER_MINUTE):
+            self.join(f"P{i}", room=f"r{i}")
+        with self.assertRaises(server.ApiError) as many:
+            self.join("More", room="more")
+        self.assertEqual(many.exception.status, 429)
+        self.clock.t += 61
+        self.join("Again", room="again")
+
+    def test_bad_input_is_rejected_or_cleaned(self):
+        for bad in ("Bad Room!", "x" * 21, "../etc"):
+            with self.assertRaises(server.ApiError):
+                self.join(room=bad)
+        me = self.join(name="  <b>Evil\x00</b>\n  name  ", color="red")
+        self.assertEqual(me["name"], "<b>Evil</b> name")
+        self.assertEqual(self.join(name=123)["name"], "Player")
+        a = self.join()
+        for bad in ({"x": "5"}, {"x": float("inf")}, {"x": True}, {"speed": None}):
+            with self.assertRaises(server.ApiError):
+                self.lobby.state(dict(id=a["id"], token=a["token"], **bad))
+
+    def test_numbers_are_clamped(self):
+        a = self.join()
+        self.clock.t += 1
+        self.lobby.state({"id": a["id"], "token": a["token"], "x": 10**9, "z": -10**9, "points": -5})
+        b = self.join("Bob")
+        seen = self.lobby.state({"id": b["id"], "token": b["token"]})["players"][0]
+        self.assertEqual(seen["x"], server.WORLD_LIMIT)
+        self.assertEqual(seen["z"], -server.WORLD_LIMIT)
+        self.assertEqual(seen["points"], 0)
+
+    def test_too_fast_updates_are_ignored_but_answered(self):
+        a = self.join()
+        self.clock.t += 1
+        self.lobby.state({"id": a["id"], "token": a["token"], "x": 1})
+        self.lobby.state({"id": a["id"], "token": a["token"], "x": 2})
+        b = self.join("Bob")
+        self.assertEqual(self.lobby.state({"id": b["id"], "token": b["token"]})["players"][0]["x"], 1.0)
+
+
+class HttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd, cls.lobby = server.build_server("127.0.0.1", 0)
+        cls.url = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def call(self, path, body=None, method="POST", headers=None, raw=None):
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else b"")
+        request = urllib.request.Request(self.url + path, data=data if method == "POST" else None, method=method,
+                                         headers=headers if headers is not None else {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read() or b"{}"), response.headers
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read() or b"{}"), error.headers
+
+    def test_health_and_cors(self):
+        status, body, headers = self.call("/healthz", method="GET")
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
+        request = urllib.request.Request(self.url + "/api/join", method="OPTIONS")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 204)
+            self.assertIn("Content-Type", response.headers["Access-Control-Allow-Headers"])
+
+    def test_full_round_trip(self):
+        status, me, _ = self.call("/api/join", {"name": "Web", "room": "http-test", "color": "#112233"})
+        self.assertEqual(status, 200)
+        status, body, _ = self.call("/api/state", {"id": me["id"], "token": me["token"], "x": 3, "z": 4})
+        self.assertEqual((status, body["players"]), (200, []))
+        self.assertEqual(self.call("/api/leave", {"id": me["id"], "token": me["token"]})[0], 200)
+        self.assertEqual(self.call("/api/state", {"id": me["id"], "token": me["token"]})[0], 401)
+
+    def test_bad_requests(self):
+        self.assertEqual(self.call("/api/nope", {})[0], 404)
+        self.assertEqual(self.call("/api/join", None, headers={"Content-Type": "text/plain"}, raw=b"{}")[0], 415)
+        self.assertEqual(self.call("/api/join", None, raw=b"not json")[0], 400)
+        self.assertEqual(self.call("/api/join", None, raw=b"[1]")[0], 400)
+        self.assertEqual(self.call("/api/join", None, raw=b"{" + b" " * 3000 + b"}")[0], 413)
+
+
+if __name__ == "__main__":
+    unittest.main()

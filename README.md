@@ -1,0 +1,70 @@
+# NEON RUN multiplayer
+
+A small server that lets people in the same room see each other's cars in the
+game **NEON RUN 3D**. It has no outside packages (Python 3.9 or newer) and keeps
+everything in memory: nothing is saved, and a player vanishes about 6 seconds
+after the game stops sending updates.
+
+Multiplayer is optional in the game. It starts **off** every time. The player
+switches it on from the start or pause screen (**🌐 Online**), types this
+server's address, a name and a room code. While it is off, the game sends nothing.
+
+## Put it online (free)
+
+1. Push this repository to GitHub (keep it private if you like).
+2. On <https://dashboard.render.com> choose **New +**, then **Blueprint**, and pick this repository.
+3. Press **Apply**. When it is live, copy the address, for example `https://neon-run-multiplayer-xxxx.onrender.com`.
+4. In the game: **🌐 Online**, paste the address, tick **Play online**.
+   To prefill the address for everyone, put it in `MP_DEFAULT_SERVER` near the top of the online-play code in the game file.
+
+The free plan sleeps after 15 minutes without visitors. The first join after that
+can take about a minute, and the game shows "Joining…" while it waits.
+
+## Try it on your own computer
+
+```bash
+python3 server.py
+```
+
+Then use `http://127.0.0.1:8000` as the server address in the game. The game also
+accepts plain `http://` for `localhost` and home-network addresses (192.168.x.x,
+10.x.x.x), so friends on the same Wi-Fi can play. Any other address must be `https://`.
+For a home network start it with `PORT=8000 python3 server.py` so it listens on all addresses.
+
+## How it works
+
+The game sends its position about 10 times a second and gets the other players
+back in the same reply. It draws them with smoothing, plus a name tag, a dot on
+the minimap and a small score list.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /healthz` | | `{"ok": true, "players": 2, "rooms": 1}` |
+| `POST /api/join` | `{"room", "name", "color"}` | `{"id", "token", "room", "players"}` |
+| `POST /api/state` | `{"id", "token", "x", "y", "z", "h", "speed", "foot", "points", "air"}` | `{"players": [...], "count": 3}` |
+| `POST /api/leave` | `{"id", "token"}` | `{"ok": true}` |
+
+Errors look like `{"error": "text"}`. The `token` is secret and only belongs to
+one player; other players never receive it.
+
+## Rules the server enforces
+
+- Room codes: 1-20 characters of `a-z`, `0-9`, `-` or `_` (default `lobby`). Anyone who knows a code can join that room, so use a long code for private games.
+- Up to 12 players per room and 60 rooms in total.
+- 20 joins per minute per address. Updates faster than 25 per second are ignored.
+- Names are cleaned (control characters removed, 20 characters). Numbers are limited to the world size.
+- No accounts and no personal data. The server only holds the name, car colour, position and score a player sends.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+GitHub runs them on every push (`.github/workflows/test.yml`).
+
+## Privacy
+
+Players see each other's name and score. Traffic is unencrypted only on a home
+network address; the deployed server uses HTTPS. Do not put real names or
+private information in the name field.
