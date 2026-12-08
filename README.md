@@ -55,6 +55,24 @@ one player; other players never receive it.
 - Names are cleaned (control characters removed, 20 characters). Numbers are limited to the world size.
 - No accounts and no personal data. The server only holds the name, car colour, position and score a player sends.
 
+## Hosting the game (auto-update)
+
+The server also hands out the newest game. The launcher (`city-run-launcher.html`
+in the game folder) asks `/game/version.json`, downloads `/game/latest.html` when
+it has changed, keeps a copy for offline play and runs it. `/play` opens the game
+straight from the server.
+
+Publish a new version from the game folder:
+
+```bash
+python3 publish.py
+```
+
+It copies the game into `game/latest.html`, commits, pushes and waits for Render to
+redeploy. **The published game can be downloaded by anyone who knows the address**,
+so never put passwords or secret keys in it. Whoever can push to this repository
+controls the code every launcher runs, so keep the repository private.
+
 ## Tests
 
 ```bash

@@ -10,7 +10,11 @@ Routes (all JSON, POST except /healthz):
     POST /api/join    {"room", "name", "color"}              -> {"id", "token", "room", "players"}
     POST /api/state   {"id", "token", "x", "y", "z", ...}    -> {"players": [...]}
     POST /api/leave   {"id", "token"}                        -> {"ok": true}
+    GET  /game/version.json -> {"version", "sha256", "size"} of the published game
+    GET  /game/latest.html  -> the published game itself (also at /play)
 """
+import gzip
+import hashlib
 import json
 import math
 import os
@@ -21,6 +25,40 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = 1
+GAME_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game", "latest.html")
+
+
+class GameStore:
+    """The published game file, re-read only when it changes on disk."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.stamp = None
+        self.data = None
+
+    def load(self):
+        try:
+            stat = os.stat(self.path)
+        except OSError:
+            return None
+        with self.lock:
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if stamp != self.stamp:
+                with open(self.path, "rb") as handle:
+                    body = handle.read()
+                title = re.search(rb"<title>[^<]*?v(\d+\.\d+\.\d+)", body)
+                self.data = {
+                    "body": body,
+                    "gzip": gzip.compress(body, 6),
+                    "info": {
+                        "version": title.group(1).decode() if title else "unknown",
+                        "sha256": hashlib.sha256(body).hexdigest(),
+                        "size": len(body),
+                    },
+                }
+                self.stamp = stamp
+            return self.data
 MAX_BODY = 2048
 MAX_PLAYERS_PER_ROOM = 12
 MAX_ROOMS = 60
@@ -167,7 +205,7 @@ class Lobby:
             return {"rooms": len(self.rooms), "players": sum(len(p) for p in self.rooms.values())}
 
 
-def make_handler(lobby, behind_proxy):
+def make_handler(lobby, behind_proxy, game):
     routes = {
         "/api/join": lambda data, ip: lobby.join(data, ip),
         "/api/state": lambda data, ip: lobby.state(data),
@@ -216,8 +254,35 @@ def make_handler(lobby, behind_proxy):
         def do_OPTIONS(self):
             self.reply(204)
 
+        def reply_game(self, data):
+            zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+            body = data["gzip"] if zipped else data["body"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            if zipped:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
         def do_GET(self):
-            if self.path.split("?", 1)[0] in ("/healthz", "/"):
+            path = self.path.split("?", 1)[0]
+            if path in ("/game/version.json", "/game/latest.html", "/play"):
+                data = game.load()
+                if not data:
+                    self.reply_json(404, {"error": "No game has been published yet."})
+                elif path == "/game/version.json":
+                    self.reply_json(200, data["info"])
+                else:
+                    self.reply_game(data)
+                return
+            if path in ("/healthz", "/"):
                 self.reply_json(200, dict(ok=True, version=VERSION, **lobby.stats()))
             else:
                 self.reply_json(404, {"error": "Not found."})
@@ -262,9 +327,9 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
 
 
-def build_server(host, port, lobby=None, behind_proxy=False):
+def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE):
     lobby = lobby or Lobby()
-    return Server((host, port), make_handler(lobby, behind_proxy)), lobby
+    return Server((host, port), make_handler(lobby, behind_proxy, GameStore(game_file))), lobby
 
 
 def main():

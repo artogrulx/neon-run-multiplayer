@@ -1,6 +1,9 @@
+import gzip
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -170,6 +173,53 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.call("/api/join", None, raw=b"not json")[0], 400)
         self.assertEqual(self.call("/api/join", None, raw=b"[1]")[0], 400)
         self.assertEqual(self.call("/api/join", None, raw=b"{" + b" " * 3000 + b"}")[0], 413)
+
+
+class GameHostingTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.folder.name, "latest.html")
+        self.httpd, _ = server.build_server("127.0.0.1", 0, game_file=self.path)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.folder.cleanup()
+
+    def get(self, path, headers=None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers or {}), timeout=5) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as error:
+            return error.code, error.read(), error.headers
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_nothing_published(self):
+        self.assertEqual(self.get("/game/version.json")[0], 404)
+        self.assertEqual(self.get("/game/latest.html")[0], 404)
+
+    def test_version_matches_served_game_and_updates(self):
+        self.write("<title>CITY RUN 3D v1.2.3 - x</title>hello")
+        status, body, headers = self.get("/game/version.json")
+        info = json.loads(body)
+        self.assertEqual((status, info["version"]), (200, "1.2.3"))
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "*")
+        status, game, headers = self.get("/game/latest.html")
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(hashlib.sha256(game).hexdigest(), info["sha256"])
+        self.write("<title>CITY RUN 3D v1.3.0 - x</title>a newer and longer game")
+        self.assertEqual(json.loads(self.get("/game/version.json")[1])["version"], "1.3.0")
+
+    def test_gzip_and_play_alias(self):
+        self.write("<title>CITY RUN 3D v9.9.9</title>" + "abc" * 500)
+        status, body, headers = self.get("/play", {"Accept-Encoding": "gzip"})
+        self.assertEqual((status, headers["Content-Encoding"]), (200, "gzip"))
+        self.assertIn(b"v9.9.9", gzip.decompress(body))
 
 
 if __name__ == "__main__":
