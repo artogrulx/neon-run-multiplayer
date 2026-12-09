@@ -215,6 +215,28 @@ class GameHostingTests(unittest.TestCase):
         self.write("<title>CITY RUN 3D v1.3.0 - x</title>a newer and longer game")
         self.assertEqual(json.loads(self.get("/game/version.json")[1])["version"], "1.3.0")
 
+    def test_website_and_downloads(self):
+        self.write("<title>CITY RUN 3D v2.0.1</title>game body")
+        status, page, headers = self.get("/")
+        self.assertEqual((status, headers["Content-Type"]), (200, "text/html; charset=utf-8"))
+        for needed in (b"Version 2.0.1", b'href="/play"', b'href="/download"', b'href="/download/launcher"'):
+            self.assertIn(needed, page)
+        self.assertNotIn(b"{{", page)
+        status, body, headers = self.get("/download")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Disposition"], 'attachment; filename="city-run-3d-v2.0.1.html"')
+        self.assertIn(b"game body", body)
+        status, body, headers = self.get("/download/launcher")
+        self.assertIn("city-run-launcher.html", headers["Content-Disposition"])
+        status, body, headers = self.get("/intro.webm")
+        self.assertEqual((status, headers["Content-Type"]), (200, "video/webm"))
+
+    def test_website_without_a_game_and_unknown_paths(self):
+        self.assertIn(b"coming soon", self.get("/")[1])
+        self.assertEqual(self.get("/download")[0], 404)
+        for path in ("/site/index.html", "/../server.py", "/download/../server.py", "/server.py"):
+            self.assertEqual(self.get(path)[0], 404, path)
+
     def test_gzip_and_play_alias(self):
         self.write("<title>CITY RUN 3D v9.9.9</title>" + "abc" * 500)
         status, body, headers = self.get("/play", {"Accept-Encoding": "gzip"})

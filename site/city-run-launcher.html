@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CITY RUN 3D — Launcher</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#081426;color:#eaf7ff;font:16px/1.5 system-ui,sans-serif;text-align:center}
+main{width:min(420px,90vw)}h1{font-size:52px;margin:0;font-style:italic;background:linear-gradient(90deg,#ff70b2,#a38bff,#57f3e1);-webkit-background-clip:text;background-clip:text;color:transparent}
+#msg{min-height:3em}#track{height:8px;border-radius:4px;background:#1d3348;overflow:hidden}#bar{height:100%;width:0;background:#57f3e1;transition:width .2s}
+button{margin:14px 4px 0;padding:11px 18px;border-radius:10px;border:1px solid #6fe6dc;background:#173f55;color:#fff;font:700 14px system-ui;cursor:pointer}button[hidden]{display:none}small{display:block;margin-top:16px;color:#8facbd}
+</style>
+</head>
+<body>
+<main>
+<h1>CITY RUN</h1>
+<p id="msg" role="status">Checking for the latest version…</p>
+<div id="track"><div id="bar"></div></div>
+<button id="saved" type="button" hidden>Play the saved version now</button>
+<button id="retry" type="button" hidden>Try again</button>
+<small>This launcher always gets the newest game from your server, then runs it. It keeps a copy for when you are offline.</small>
+</main>
+<script>
+(()=>{
+const SERVER='https://neon-run-multiplayer.onrender.com';
+const $=id=>document.getElementById(id);
+let started=false,saved=null;
+const say=t=>{$('msg').textContent=t;};
+const db=()=>new Promise((ok,no)=>{const r=indexedDB.open('cityrun-launcher',1);r.onupgradeneeded=()=>r.result.createObjectStore('game');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+async function load(){try{const d=await db();return await new Promise(ok=>{const r=d.transaction('game').objectStore('game').get('latest');r.onsuccess=()=>ok(r.result||null);r.onerror=()=>ok(null);});}catch{return null;}}
+async function keep(value){try{const d=await db();await new Promise(ok=>{const t=d.transaction('game','readwrite');t.objectStore('game').put(value,'latest');t.oncomplete=ok;t.onerror=ok;});}catch{}}
+async function get(path,timeout){
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),timeout);
+  try{const r=await fetch(SERVER+path+'?t='+Date.now(),{cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:stop.signal});if(!r.ok)throw new Error('The server answered '+r.status);return {r,done:()=>clearTimeout(timer)};}
+  catch(e){clearTimeout(timer);throw e;}
+}
+async function sha256(bytes){
+  if(!(window.crypto&&crypto.subtle))return null;
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+}
+function run(html){
+  if(started)return;started=true;
+  document.open();document.write(html);document.close(); // the game takes over this page, so saved progress stays in one place
+}
+async function update(){
+  $('retry').hidden=true;$('bar').style.width='0';
+  say('Checking for the latest version… (a sleeping server can take a minute)');
+  try{
+    const check=await get('/game/version.json',90000),info=await check.r.json();check.done();
+    if(started)return;
+    if(saved&&saved.sha===info.sha256){say('You have the latest version '+info.version+'. Starting…');$('bar').style.width='100%';run(saved.html);return;}
+    say('Downloading version '+info.version+'…');
+    const dl=await get('/game/latest.html',180000),parts=[];let got=0;
+    const reader=dl.r.body.getReader();
+    for(;;){const {done,value}=await reader.read();if(done)break;parts.push(value);got+=value.length;$('bar').style.width=Math.min(100,got/info.size*100)+'%';}
+    dl.done();
+    const bytes=new Uint8Array(got);let at=0;for(const p of parts){bytes.set(p,at);at+=p.length;}
+    const digest=await sha256(bytes);
+    if(got!==info.size||(digest&&digest!==info.sha256))throw new Error('The download was incomplete');
+    const html=new TextDecoder().decode(bytes);
+    await keep({sha:info.sha256,version:info.version,html});
+    if(started)return;
+    say('Starting version '+info.version+'…');run(html);
+  }catch(e){
+    if(started)return;
+    if(saved){say('Could not reach the server. Starting your saved version '+saved.version+'…');setTimeout(()=>run(saved.html),1500);}
+    else{say('Could not get the game: '+(e.name==='AbortError'?'the server did not answer in time':e.message)+'. Check the internet connection.');$('retry').hidden=false;}
+  }
+}
+$('saved').onclick=()=>saved&&run(saved.html);
+$('retry').onclick=update;
+load().then(v=>{saved=v;if(v){$('saved').hidden=false;$('saved').textContent='Play saved version '+v.version+' now';}update();});
+})();
+</script>
+</body>
+</html>

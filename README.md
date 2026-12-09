@@ -55,6 +55,12 @@ one player; other players never receive it.
 - Names are cleaned (control characters removed, 20 characters). Numbers are limited to the world size.
 - No accounts and no personal data. The server only holds the name, car colour, position and score a player sends.
 
+## The website
+
+The server's front page shows the intro video with two buttons: **Play the demo**
+(the game in the browser) and **Download the game** (one HTML file), plus a link to
+the auto-updating launcher. The page is `site/index.html`.
+
 ## Hosting the game (auto-update)
 
 The server also hands out the newest game. The launcher (`city-run-launcher.html`

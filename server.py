@@ -12,6 +12,8 @@ Routes (all JSON, POST except /healthz):
     POST /api/leave   {"id", "token"}                        -> {"ok": true}
     GET  /game/version.json -> {"version", "sha256", "size"} of the published game
     GET  /game/latest.html  -> the published game itself (also at /play)
+    GET  /                  -> the website: intro video, play in the browser, or download
+    GET  /download          -> the game as a file; /download/launcher -> the launcher
 """
 import gzip
 import hashlib
@@ -26,6 +28,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = 1
 GAME_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game", "latest.html")
+SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site")
+
+
+def site_file(name):
+    """One of the fixed website files, or None. Names never come from the request."""
+    try:
+        with open(os.path.join(SITE_DIR, name), "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
 
 
 class GameStore:
@@ -254,6 +266,19 @@ def make_handler(lobby, behind_proxy, game):
         def do_OPTIONS(self):
             self.reply(204)
 
+        def reply_file(self, body, content_type, download_as=None):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if download_as:
+                self.send_header("Content-Disposition", f'attachment; filename="{download_as}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
         def reply_game(self, data):
             zipped = "gzip" in self.headers.get("Accept-Encoding", "")
             body = data["gzip"] if zipped else data["body"]
@@ -282,10 +307,34 @@ def make_handler(lobby, behind_proxy, game):
                 else:
                     self.reply_game(data)
                 return
-            if path in ("/healthz", "/"):
+            if path == "/healthz":
                 self.reply_json(200, dict(ok=True, version=VERSION, **lobby.stats()))
-            else:
-                self.reply_json(404, {"error": "Not found."})
+                return
+            if path in ("/", "/index.html"):
+                page, data = site_file("index.html"), game.load()
+                if page:
+                    info = data["info"] if data else {"version": "coming soon", "size": 0}
+                    page = page.replace(b"{{VERSION}}", info["version"].encode())
+                    page = page.replace(b"{{SIZE}}", f"{info['size'] / 1048576:.1f}".encode())
+                    self.reply_file(page, "text/html; charset=utf-8")
+                    return
+            elif path == "/download":
+                data = game.load()
+                if data:
+                    safe = re.sub(r"[^0-9.]", "", data["info"]["version"]) or "latest"
+                    self.reply_file(data["body"], "text/html; charset=utf-8", f"city-run-3d-v{safe}.html")
+                    return
+            elif path == "/download/launcher":
+                body = site_file("city-run-launcher.html")
+                if body:
+                    self.reply_file(body, "text/html; charset=utf-8", "city-run-launcher.html")
+                    return
+            elif path == "/intro.webm":
+                body = site_file("intro.webm")
+                if body:
+                    self.reply_file(body, "video/webm")
+                    return
+            self.reply_json(404, {"error": "Not found."})
 
         do_HEAD = do_GET
 
