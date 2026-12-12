@@ -14,6 +14,9 @@ Routes (all JSON, POST except /healthz):
     GET  /game/latest.html  -> the published game itself (also at /play)
     GET  /                  -> the website: intro video, play in the browser, or download
     GET  /download          -> the game as a file; /download/launcher -> the launcher
+    POST /api/suggest       {"id", "name", "text"}  -> {"ok": true}        (anyone: ideas from players)
+    GET  /api/suggestions   Authorization: Bearer <admin token> -> the ideas, newest last (owner only)
+    POST /api/suggestions/done  {"ids": [...]} + the same header -> marks ideas as handled
 """
 import gzip
 import hashlib
@@ -78,6 +81,13 @@ IDLE_SECONDS = 6.0          # a player with no update for this long is dropped
 MIN_INTERVAL = 0.04         # updates arriving faster than this are ignored (still answered)
 JOINS_PER_MINUTE = 20       # per address
 WORLD_LIMIT = 40000.0
+SUGGEST_FILE = os.environ.get("SUGGEST_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "suggestions.json")
+SUGGEST_MAX_TEXT = 400
+SUGGEST_MAX_STORED = 1000
+SUGGEST_PER_MINUTE = 6      # per address
+# Only the SHA-256 of the owner's token lives here, so the token itself is never in the repository.
+ADMIN_TOKEN_SHA256 = os.environ.get("ADMIN_TOKEN_SHA256") or "018b5030d3242e3b2d58077794daa99ebcaea749f61dcd0abc1f35d16c08e6ec"
+ID_RE = re.compile(r"[A-Za-z0-9_-]{8,40}")
 ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")
 COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 PALETTE = ["#ff64aa", "#43ffe6", "#ffd34d", "#a38bff", "#7dff6a", "#ff7a2e", "#5aa9ff", "#ff5d5d"]
@@ -217,11 +227,106 @@ class Lobby:
             return {"rooms": len(self.rooms), "players": sum(len(p) for p in self.rooms.values())}
 
 
-def make_handler(lobby, behind_proxy, game):
+class Suggestions:
+    """Ideas from players. Kept in memory and saved to a file; the game also remembers what it sent and
+    sends it again if the server forgot (a free server loses its files when it restarts)."""
+
+    def __init__(self, path=None, wall=time.time, clock=time.monotonic):
+        self.path, self.wall, self.clock = path, wall, clock
+        self.lock = threading.Lock()
+        self.items = []
+        self.recent = {}   # address -> [timestamps]
+        self.failures = {}  # address -> [timestamps] of wrong admin tokens
+        if path:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+                if isinstance(loaded, list):
+                    self.items = [i for i in loaded if isinstance(i, dict) and isinstance(i.get("id"), str)][-SUGGEST_MAX_STORED:]
+            except (OSError, ValueError):
+                pass
+
+    def _save(self):
+        if not self.path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(self.items, handle)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _clean(value, limit):
+        text = value if isinstance(value, str) else ""
+        text = "".join(ch if ch.isprintable() else " " for ch in text)
+        return re.sub(r"\s+", " ", text).strip()[:limit]
+
+    def add(self, data, address):
+        sid = data.get("id")
+        if not isinstance(sid, str) or not ID_RE.fullmatch(sid):
+            raise ApiError(400, "Invalid request.")
+        text = self._clean(data.get("text"), SUGGEST_MAX_TEXT)
+        if len(text) < 3:
+            raise ApiError(400, "Write a few words about your idea.")
+        name = self._clean(data.get("name"), 20) or "Player"
+        version = self._clean(data.get("version"), 12)
+        with self.lock:
+            if any(i["id"] == sid for i in self.items):
+                return {"ok": True, "stored": len(self.items), "again": True}
+            now = self.clock()
+            recent = [t for t in self.recent.get(address, []) if now - t < 60]
+            if len(recent) >= SUGGEST_PER_MINUTE:
+                self.recent[address] = recent
+                raise ApiError(429, "Too many ideas at once. Wait a minute and try again.")
+            recent.append(now)
+            self.recent[address] = recent
+            if len(self.recent) > 2000:
+                self.recent = {a: v for a, v in self.recent.items() if v and now - v[-1] < 60}
+            when = int(self.wall())
+            self.items.append({"id": sid, "name": name, "text": text, "version": version, "time": when, "done": False})
+            del self.items[:-SUGGEST_MAX_STORED]
+            self._save()
+            return {"ok": True, "stored": len(self.items)}
+
+    def check_admin(self, header, address):
+        now = self.clock()
+        with self.lock:
+            bad = [t for t in self.failures.get(address, []) if now - t < 60]
+            if len(bad) >= 10:
+                raise ApiError(429, "Too many tries.")
+            token = header[7:].strip() if isinstance(header, str) and header.lower().startswith("bearer ") else ""
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            if not secrets.compare_digest(digest, ADMIN_TOKEN_SHA256):
+                bad.append(now)
+                self.failures[address] = bad
+                raise ApiError(401, "Not allowed.")
+
+    def listing(self, show_done=False):
+        with self.lock:
+            return {"suggestions": [dict(i) for i in self.items if show_done or not i["done"]], "total": len(self.items)}
+
+    def mark_done(self, ids):
+        ids = {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
+        with self.lock:
+            count = 0
+            for item in self.items:
+                if item["id"] in ids and not item["done"]:
+                    item["done"] = True
+                    count += 1
+            if count:
+                self._save()
+            return {"ok": True, "marked": count}
+
+
+def make_handler(lobby, behind_proxy, game, suggestions):
     routes = {
         "/api/join": lambda data, ip: lobby.join(data, ip),
         "/api/state": lambda data, ip: lobby.state(data),
         "/api/leave": lambda data, ip: lobby.leave(data),
+        "/api/suggest": lambda data, ip: suggestions.add(data, ip),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -307,6 +412,14 @@ def make_handler(lobby, behind_proxy, game):
                 else:
                     self.reply_game(data)
                 return
+            if path == "/api/suggestions":
+                try:
+                    suggestions.check_admin(self.headers.get("Authorization", ""), self.client_ip())
+                    show_done = "all=1" in self.path
+                    self.reply_json(200, suggestions.listing(show_done))
+                except ApiError as error:
+                    self.reply_json(error.status, {"error": error.message})
+                return
             if path == "/healthz":
                 self.reply_json(200, dict(ok=True, version=VERSION, **lobby.stats()))
                 return
@@ -348,7 +461,11 @@ def make_handler(lobby, behind_proxy, game):
                     self.close_connection = True
                     raise ApiError(413, "Request is too large.")
                 raw = self.rfile.read(int(length))
-                route = routes.get(self.path.split("?", 1)[0])
+                clean_path = self.path.split("?", 1)[0]
+                route = routes.get(clean_path)
+                if clean_path == "/api/suggestions/done":
+                    suggestions.check_admin(self.headers.get("Authorization", ""), self.client_ip())
+                    route = lambda data, ip: suggestions.mark_done(data.get("ids"))
                 if not route:
                     raise ApiError(404, "Not found.")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
@@ -376,9 +493,10 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
 
 
-def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE):
+def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE, suggestions=None):
     lobby = lobby or Lobby()
-    return Server((host, port), make_handler(lobby, behind_proxy, GameStore(game_file))), lobby
+    suggestions = suggestions or Suggestions(SUGGEST_FILE)
+    return Server((host, port), make_handler(lobby, behind_proxy, GameStore(game_file), suggestions)), lobby
 
 
 def main():

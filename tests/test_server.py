@@ -244,5 +244,85 @@ class GameHostingTests(unittest.TestCase):
         self.assertIn(b"v9.9.9", gzip.decompress(body))
 
 
+class SuggestionTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "s.json")
+        self.box = server.Suggestions(self.path)
+
+    def idea(self, sid="abcdefgh1", text="Add a helicopter please", address="1.1.1.1"):
+        return self.box.add({"id": sid, "name": "Sam", "text": text}, address)
+
+    def test_stores_cleans_and_ignores_repeats(self):
+        self.idea(text="  Add   a\n helicopter\x00 ")
+        self.idea()  # same id again: not stored twice
+        items = self.box.listing()["suggestions"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["text"], "Add a helicopter")
+
+    def test_rejects_empty_and_bad_ids_and_floods(self):
+        with self.assertRaises(server.ApiError):
+            self.idea(text="hi")
+        with self.assertRaises(server.ApiError):
+            self.idea(sid="no")
+        for k in range(server.SUGGEST_PER_MINUTE):
+            self.idea(sid=f"flood-{k:04d}xx")
+        with self.assertRaises(server.ApiError) as flood:
+            self.idea(sid="flood-overxx")
+        self.assertEqual(flood.exception.status, 429)
+
+    def test_text_is_limited_and_survives_a_restart(self):
+        self.idea(text="x" * 5000)
+        self.assertEqual(len(self.box.listing()["suggestions"][0]["text"]), server.SUGGEST_MAX_TEXT)
+        again = server.Suggestions(self.path)
+        self.assertEqual(len(again.listing()["suggestions"]), 1)
+
+    def test_done_items_are_hidden_until_asked_for(self):
+        self.idea()
+        self.assertEqual(self.box.mark_done(["abcdefgh1"])["marked"], 1)
+        self.assertEqual(self.box.listing()["suggestions"], [])
+        self.assertEqual(len(self.box.listing(True)["suggestions"]), 1)
+
+
+class SuggestionHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.token = "test-owner-token"
+        self.original = server.ADMIN_TOKEN_SHA256
+        server.ADMIN_TOKEN_SHA256 = hashlib.sha256(self.token.encode()).hexdigest()
+        box = server.Suggestions(os.path.join(tempfile.mkdtemp(), "s.json"))
+        self.httpd, _ = server.build_server("127.0.0.1", 0, suggestions=box)
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        server.ADMIN_TOKEN_SHA256 = self.original
+
+    def call(self, method, path, body=None, token=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def test_anyone_can_send_but_only_the_owner_can_read(self):
+        self.assertEqual(self.call("POST", "/api/suggest", {"id": "idea-0001", "name": "Kim", "text": "More bridges"})[0], 200)
+        self.assertEqual(self.call("GET", "/api/suggestions")[0], 401)
+        self.assertEqual(self.call("GET", "/api/suggestions", token="wrong")[0], 401)
+        status, body = self.call("GET", "/api/suggestions", token=self.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["suggestions"][0]["text"], "More bridges")
+        self.assertEqual(self.call("POST", "/api/suggestions/done", {"ids": ["idea-0001"]})[0], 401)
+        self.assertEqual(self.call("POST", "/api/suggestions/done", {"ids": ["idea-0001"]}, self.token)[1]["marked"], 1)
+        self.assertEqual(self.call("GET", "/api/suggestions", token=self.token)[1]["suggestions"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

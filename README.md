@@ -43,9 +43,18 @@ the minimap and a small score list.
 | `POST /api/join` | `{"room", "name", "color"}` | `{"id", "token", "room", "players"}` |
 | `POST /api/state` | `{"id", "token", "x", "y", "z", "h", "speed", "foot", "points", "air"}` | `{"players": [...], "count": 3}` |
 | `POST /api/leave` | `{"id", "token"}` | `{"ok": true}` |
+| `POST /api/suggest` | `{"id", "name", "text"}` | `{"ok": true}` (ideas from players, 6 a minute per address, 400 characters) |
+| `GET /api/suggestions` | header `Authorization: Bearer <owner token>` | the ideas, newest last (owner only) |
+| `POST /api/suggestions/done` | `{"ids": [...]}` + the same header | marks ideas as handled |
 
 Errors look like `{"error": "text"}`. The `token` is secret and only belongs to
 one player; other players never receive it.
+
+## Ideas box
+
+Players send ideas from the game (💡 Ideas). Only the SHA-256 of the owner's token is in `server.py`; the token itself stays on the
+owner's computer. Ideas are saved to `data/suggestions.json`, but a free Render server forgets its files when it restarts, so the game
+re-sends the player's last ideas now and then (the same id is never stored twice). For permanent storage, add a Render disk and set `SUGGEST_FILE` to a path on it.
 
 ## Rules the server enforces
 
