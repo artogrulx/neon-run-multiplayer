@@ -6,5 +6,13 @@
   "version": "2.1.3",
   "time": 1797296918,
   "done": false
+ },
+ {
+  "id": "imxkw9xcdcacu9ox",
+  "name": "Pragyan",
+  "text": "Write a complete, single-file HTML/JavaScript prototype using Three.js (loaded via CDN) for a 3D third-person open-world action game inspired by Grand Theft Auto. Include the following features in the code: 1. A 3D city environment with roads, intersections, sidewalks, and buildings of varying heights. 2. A third-person player character that can walk, run (Shift), and jump (Space) using WASD con",
+  "version": "2.0.0",
+  "time": 1797297019,
+  "done": false
  }
 ]
