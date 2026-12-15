@@ -18,6 +18,7 @@ Routes (all JSON, POST except /healthz):
     GET  /api/suggestions   Authorization: Bearer <admin token> -> the ideas, newest last (owner only)
     POST /api/suggestions/done  {"ids": [...]} + the same header -> marks ideas as handled
 """
+import base64
 import gzip
 import hashlib
 import json
@@ -27,6 +28,8 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = 1
@@ -82,7 +85,7 @@ MIN_INTERVAL = 0.04         # updates arriving faster than this are ignored (sti
 JOINS_PER_MINUTE = 20       # per address
 WORLD_LIMIT = 40000.0
 SUGGEST_FILE = os.environ.get("SUGGEST_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "suggestions.json")
-SUGGEST_MAX_TEXT = 400
+SUGGEST_MAX_TEXT = 2000
 SUGGEST_MAX_STORED = 1000
 SUGGEST_PER_MINUTE = 6      # per address
 # Only the SHA-256 of the owner's token lives here, so the token itself is never in the repository.
@@ -227,12 +230,115 @@ class Lobby:
             return {"rooms": len(self.rooms), "players": sum(len(p) for p in self.rooms.values())}
 
 
+class GitHubStore:
+    """Keeps a copy of the ideas in a file on its own branch of a GitHub repository, so they survive a restart
+    of a free server. Nothing here runs unless a token is set. The branch is not the one the server deploys from,
+    so saving an idea never restarts the server. Saving happens in the background a few seconds after a change."""
+
+    def __init__(self, token, repo, branch="ideas-data", path="ideas.json", api="https://api.github.com", wait=3.0):
+        self.token, self.repo, self.branch, self.path, self.api, self.wait = token, repo, branch, path, api.rstrip("/"), wait
+        self.sha = None
+        self.dirty = threading.Event()
+        self.snapshot = lambda: []
+        self.merge = lambda items: None
+
+    def _call(self, method, url, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(self.api + url, data=data, method=method, headers={
+            "Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+            "User-Agent": "city-run-server", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                raw = response.read()
+                return response.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, json.loads(error.read() or b"null")
+            except ValueError:
+                return error.code, None
+
+    def ensure_branch(self):
+        status, _ = self._call("GET", f"/repos/{self.repo}/git/ref/heads/{self.branch}")
+        if status == 200:
+            return True
+        if status != 404:
+            return False
+        status, repo = self._call("GET", f"/repos/{self.repo}")
+        base = repo.get("default_branch", "main") if status == 200 and isinstance(repo, dict) else "main"
+        status, ref = self._call("GET", f"/repos/{self.repo}/git/ref/heads/{base}")
+        if status != 200:
+            return False
+        status, _ = self._call("POST", f"/repos/{self.repo}/git/refs", {"ref": "refs/heads/" + self.branch, "sha": ref["object"]["sha"]})
+        return status in (200, 201)
+
+    def fetch(self):
+        """The saved ideas, or None if they could not be read. A missing file means no ideas yet."""
+        status, body = self._call("GET", f"/repos/{self.repo}/contents/{self.path}?ref={self.branch}")
+        if status == 404:
+            self.sha = None
+            return []
+        if status != 200 or not isinstance(body, dict):
+            return None
+        self.sha = body.get("sha")
+        try:
+            loaded = json.loads(base64.b64decode(body.get("content", "")).decode("utf-8") or "[]")
+        except ValueError:
+            return None
+        return loaded if isinstance(loaded, list) else None
+
+    def push(self, items):
+        for _ in range(2):
+            body = {"message": "Save ideas", "branch": self.branch,
+                    "content": base64.b64encode(json.dumps(items, indent=1, ensure_ascii=False).encode("utf-8")).decode()}
+            if self.sha:
+                body["sha"] = self.sha
+            status, reply = self._call("PUT", f"/repos/{self.repo}/contents/{self.path}", body)
+            if status in (200, 201) and isinstance(reply, dict):
+                self.sha = (reply.get("content") or {}).get("sha", self.sha)
+                return True
+            if status in (409, 422):  # the file changed under us: learn its newest version and try once more
+                self.fetch()
+                continue
+            return False
+        return False
+
+    def start(self, merge, snapshot):
+        self.merge, self.snapshot = merge, snapshot
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        loaded = False
+        while True:
+            try:
+                if not loaded:
+                    if self.ensure_branch():
+                        found = self.fetch()
+                        if found is not None:
+                            self.merge(found)
+                            loaded = True
+                    if not loaded:
+                        time.sleep(30)
+                        continue
+                self.dirty.wait()
+                time.sleep(self.wait)
+                self.dirty.clear()
+                if not self.push(self.snapshot()):
+                    time.sleep(20)
+                    self.dirty.set()
+            except Exception as error:  # never let the saver die
+                print("idea saver:", type(error).__name__, flush=True)
+                time.sleep(30)
+
+    def changed(self):
+        self.dirty.set()
+
+
 class Suggestions:
     """Ideas from players. Kept in memory and saved to a file; the game also remembers what it sent and
     sends it again if the server forgot (a free server loses its files when it restarts)."""
 
-    def __init__(self, path=None, wall=time.time, clock=time.monotonic):
-        self.path, self.wall, self.clock = path, wall, clock
+    def __init__(self, path=None, wall=time.time, clock=time.monotonic, remote=None):
+        self.path, self.wall, self.clock, self.remote = path, wall, clock, remote
         self.lock = threading.Lock()
         self.items = []
         self.recent = {}   # address -> [timestamps]
@@ -245,8 +351,33 @@ class Suggestions:
                     self.items = [i for i in loaded if isinstance(i, dict) and isinstance(i.get("id"), str)][-SUGGEST_MAX_STORED:]
             except (OSError, ValueError):
                 pass
+        if remote:
+            remote.start(self._merge_remote, self._copy)
+
+    def _copy(self):
+        with self.lock:
+            return [dict(i) for i in self.items]
+
+    def _merge_remote(self, loaded):
+        """Ideas saved on GitHub come back after a restart. Ideas seen on both sides keep 'handled' if either has it."""
+        with self.lock:
+            have = {i["id"]: i for i in self.items}
+            for item in loaded:
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                    continue
+                mine = have.get(item["id"])
+                if mine:
+                    mine["done"] = bool(mine.get("done") or item.get("done"))
+                else:
+                    self.items.append(item)
+                    have[item["id"]] = item
+            self.items.sort(key=lambda i: i.get("time", 0))
+            del self.items[:-SUGGEST_MAX_STORED]
+        self._save()
 
     def _save(self):
+        if self.remote:
+            self.remote.changed()
         if not self.path:
             return
         try:
@@ -493,9 +624,18 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
 
 
+def github_store():
+    """Permanent saving of ideas, only when IDEAS_GITHUB_TOKEN is set on the server."""
+    token = os.environ.get("IDEAS_GITHUB_TOKEN", "").strip()
+    if not token:
+        return None
+    return GitHubStore(token, os.environ.get("IDEAS_GITHUB_REPO", "artogrulx/neon-run-multiplayer"),
+                       os.environ.get("IDEAS_GITHUB_BRANCH", "ideas-data"), api=os.environ.get("IDEAS_GITHUB_API", "https://api.github.com"))
+
+
 def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE, suggestions=None):
     lobby = lobby or Lobby()
-    suggestions = suggestions or Suggestions(SUGGEST_FILE)
+    suggestions = suggestions or Suggestions(SUGGEST_FILE, remote=github_store())
     return Server((host, port), make_handler(lobby, behind_proxy, GameStore(game_file), suggestions)), lobby
 
 
