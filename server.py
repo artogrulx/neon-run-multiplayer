@@ -83,7 +83,7 @@ MAX_ROOMS = 60
 IDLE_SECONDS = 6.0          # a player with no update for this long is dropped
 MIN_INTERVAL = 0.04         # updates arriving faster than this are ignored (still answered)
 JOINS_PER_MINUTE = 20       # per address
-WORLD_LIMIT = 40000.0
+WORLD_LIMIT = 10_000_000.0  # the game world is endless
 SUGGEST_FILE = os.environ.get("SUGGEST_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "suggestions.json")
 SUGGEST_MAX_TEXT = 2000
 SUGGEST_MAX_STORED = 1000
@@ -109,6 +109,11 @@ def clean_name(value):
     text = "".join(ch for ch in text if ch.isprintable())
     text = re.sub(r"\s+", " ", text).strip()[:20]
     return text or "Player"
+
+
+def tag(value):
+    """A short id such as "heli" or "leaf"; anything else becomes empty."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9_-]{1,16}", value) else ""
 
 
 def number(data, key, limit, default=0.0):
@@ -144,7 +149,7 @@ class Lobby:
 
     @staticmethod
     def _public(player, now):
-        keys = ("id", "name", "color", "x", "y", "z", "h", "speed", "foot", "points", "air")
+        keys = ("id", "name", "color", "x", "y", "z", "h", "speed", "foot", "points", "air", "m", "v")
         out = {k: player[k] for k in keys}
         out["age"] = round(now - player["seen"], 2)
         return out
@@ -187,7 +192,7 @@ class Lobby:
             players[pid] = {
                 "id": pid, "token": secrets.token_urlsafe(24), "name": name, "color": color.lower(),
                 "x": 0.0, "y": 0.0, "z": 0.0, "h": 0.0, "speed": 0.0, "foot": False, "points": 0,
-                "air": False, "seen": now, "updated": 0.0,
+                "air": False, "m": "", "v": "", "seen": now, "updated": 0.0,
             }
             return {
                 "id": pid, "token": players[pid]["token"], "room": room, "name": name,
@@ -202,13 +207,14 @@ class Lobby:
         speed = number(data, "speed", 300.0)
         points = int(number(data, "points", 10**9))
         foot, air = bool(data.get("foot")), bool(data.get("air"))
+        m, v = tag(data.get("m")), tag(data.get("v"))  # what the player is in: mode and car model
         with self.lock:
             self._prune()
             room, player = self._find(data)
             now = self.clock()
             player["seen"] = now
             if now - player["updated"] >= MIN_INTERVAL:
-                player.update(x=x, y=y, z=z, h=h, speed=speed, foot=foot, air=air, points=max(0, points), updated=now)
+                player.update(x=x, y=y, z=z, h=h, speed=speed, foot=foot, air=air, m=m, v=v, points=max(0, points), updated=now)
             others = [self._public(p, now) for p in self.rooms[room].values() if p["id"] != player["id"]]
             return {"players": others, "room": room, "count": len(self.rooms[room])}
 
