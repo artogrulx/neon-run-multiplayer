@@ -1,0 +1,38 @@
+{
+  "name": "city-run-3d",
+  "version": "1.0.0",
+  "description": "City Run 3D for Windows",
+  "author": "City Run 3D",
+  "main": "main.js",
+  "private": true,
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "three": "0.160.1"
+  },
+  "build": {
+    "appId": "com.cityrun.game3d",
+    "productName": "City Run 3D",
+    "files": ["main.js", "splash.html", "app/**", "build/icon.ico"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "City Run 3D",
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "include": "build/installer.nsh",
+      "artifactName": "CityRun3D-Setup-${version}.${ext}"
+    }
+  }
+}

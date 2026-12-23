@@ -1,0 +1,45 @@
+name: windows app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - run: node prepare.js
+      - run: npx electron-builder --win --publish never
+      - name: Install into a chosen folder, then start the installed game
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\CityRun3D-Setup-*.exe).FullName
+          Start-Process $setup -ArgumentList '/S','/D=C:\Games\CityRunTest' -Wait
+          $exe = 'C:\Games\CityRunTest\City Run 3D.exe'
+          if (-not (Test-Path $exe)) { throw 'The installer did not put the game in the chosen folder' }
+          $env:SMOKE_OUT = "$PWD\smoke.json"
+          $p = Start-Process $exe -ArgumentList '--smoke' -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw 'The game did not finish its test in 4 minutes' }
+          Get-Content smoke.json
+          if ($p.ExitCode -ne 0) { throw 'The installed game failed its test' }
+      - name: Put the installer on a GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $tag = "desktop-v$v"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag (Get-ChildItem dist\CityRun3D-Setup-*.exe).FullName --clobber }
+          else { gh release create $tag (Get-ChildItem dist\CityRun3D-Setup-*.exe).FullName --title "City Run 3D for Windows $v" --notes "Windows installer. The game inside updates itself." --latest=false --target $env:GITHUB_SHA }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the installer' }
