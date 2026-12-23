@@ -155,7 +155,10 @@ async function smoke() {
     report.game = currentGame().version;
     report.hardware = await hardware();
     try { report.update = (await checkForUpdate()) || 'already newest'; } catch (error) { report.update = 'check failed: ' + error.message; }
-    report.ok = report.menu.title.startsWith('CITY RUN') && report.menu.canvas && !/COULD NOT LOAD/.test(report.menu.start || '') && report.playing.webgl && !report.errors.some(e => /Uncaught/.test(e));
+    offerRestart('9.9.9');
+    await wait(1000);
+    report.updateButton = await win.webContents.executeJavaScript(`document.getElementById('deskUpdate')?.textContent || null`);
+    report.ok = report.updateButton !== null && report.menu.title.startsWith('CITY RUN') && report.menu.canvas && !/COULD NOT LOAD/.test(report.menu.start || '') && report.playing.webgl && !report.errors.some(e => /Uncaught/.test(e));
   } catch (error) { report.ok = false; report.failure = String(error.stack || error); }
   fs.writeFileSync(process.env.SMOKE_OUT || 'smoke.json', JSON.stringify(report, null, 1));
   app.exit(report.ok ? 0 : 1);
