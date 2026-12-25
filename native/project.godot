@@ -1,0 +1,28 @@
+config_version=5
+
+[application]
+config/name="City Run 3D"
+run/main_scene="res://boot.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+config/icon="res://assets/icon.png"
+config/windows_native_icon="res://assets/icon.ico"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="CityRun3D-native"
+boot_splash/bg_color=Color(0.027, 0.051, 0.11, 1)
+
+[display]
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/mode="disabled"
+
+[rendering]
+
+rendering_device/driver.windows="vulkan"
+lights_and_shadows/directional_shadow/size=4096
+anti_aliasing/quality/screen_space_aa=1
+
+[shader_globals]
+night={
+"type": "float",
+"value": 0.0
+}

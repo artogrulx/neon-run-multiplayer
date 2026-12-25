@@ -101,3 +101,10 @@ GitHub runs them on every push (`.github/workflows/test.yml`).
 Players see each other's name and score. Traffic is unencrypted only on a home
 network address; the deployed server uses HTTPS. Do not put real names or
 private information in the name field.
+
+## Windows app
+
+`native/` is the game as an installed program (built with Godot, no web engine). The server offers the installer at
+`/download/windows` and updates at `/native/`. To publish a new one: raise the number in `native/version.json` and
+`native/export_presets.cfg`, run `native/installer/build.sh`, then `native/installer/release.sh`, and commit `native-dist/`.
+Steam: see `native/steam/STEAM.md`.

@@ -244,6 +244,63 @@ class GameHostingTests(unittest.TestCase):
         self.assertIn(b"v9.9.9", gzip.decompress(body))
 
 
+class NativeUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.httpd, _ = server.build_server("127.0.0.1", 0, native_dir=self.folder.name)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.folder.cleanup()
+
+    def put(self, pck, version):
+        with open(os.path.join(self.folder.name, "game.pck"), "wb") as handle:
+            handle.write(pck)
+        with open(os.path.join(self.folder.name, "version.json"), "w") as handle:
+            json.dump({"version": version}, handle)
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as response:
+            return response.read()
+
+    def missing(self, path):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.get(path)
+        self.assertEqual(error.exception.code, 404)
+
+    def test_nothing_published(self):
+        self.missing("/native/version.json")
+        self.missing("/native/game.pck")
+
+    def test_serves_the_update_with_its_checksum(self):
+        pck = bytes(range(256)) * 100
+        self.put(pck, "0.4.0")
+        info = json.loads(self.get("/native/version.json"))
+        self.assertEqual(info, {"version": "0.4.0", "sha256": hashlib.sha256(pck).hexdigest(), "size": len(pck)})
+        self.assertEqual(self.get("/native/game.pck"), pck)
+
+    def test_windows_installer_download_and_button(self):
+        self.missing("/download/windows")
+        self.assertNotIn(b"/download/windows", self.get("/"))
+        setup = b"MZ" + bytes(range(256)) * 2000
+        with open(os.path.join(self.folder.name, "CityRun3D-Setup.exe"), "wb") as handle:
+            handle.write(setup)
+        self.put(b"data", "0.4.0")
+        with urllib.request.urlopen(self.base + "/download/windows", timeout=5) as response:
+            self.assertIn('filename="CityRun3D-Setup-0.4.0.exe"', response.headers["Content-Disposition"])
+            self.assertEqual(response.read(), setup)
+        page = self.get("/")
+        self.assertIn(b'href="/download/windows"', page)
+        self.assertNotIn(b"{{WINDOWS}}", page)
+
+    def test_a_broken_version_file_is_not_offered(self):
+        self.put(b"data", "../../x")
+        self.missing("/native/version.json")
+
+
 class SuggestionTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

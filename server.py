@@ -11,6 +11,8 @@ Routes (all JSON, POST except /healthz):
     POST /api/state   {"id", "token", "x", "y", "z", ...}    -> {"players": [...]}
     POST /api/leave   {"id", "token"}                        -> {"ok": true}
     GET  /game/version.json -> {"version", "sha256", "size"} of the published game
+    GET  /native/version.json, /native/game.pck -> the update for the installed app
+    GET  /download/windows   -> the Windows installer
     GET  /game/latest.html  -> the published game itself (also at /play)
     GET  /                  -> the website: intro video, play in the browser, or download
     GET  /download          -> the game as a file; /download/launcher -> the launcher
@@ -26,6 +28,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.error
@@ -34,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = 1
 GAME_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game", "latest.html")
+NATIVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native-dist")
 SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site")
 
 
@@ -77,6 +81,49 @@ class GameStore:
                 }
                 self.stamp = stamp
             return self.data
+class NativeStore:
+    """The published update for the installed app: native-dist/game.pck and its version.json."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.stamp = None
+        self.data = None
+
+    def installer(self):
+        """The Windows installer: (path, size, download name), or None if none has been published."""
+        path = os.path.join(self.folder, "CityRun3D-Setup.exe")
+        try:
+            size = os.stat(path).st_size
+        except OSError:
+            return None
+        info = self.load()
+        suffix = "-" + info["info"]["version"] if info else ""
+        return path, size, f"CityRun3D-Setup{suffix}.exe"
+
+    def load(self):
+        pck = os.path.join(self.folder, "game.pck")
+        meta = os.path.join(self.folder, "version.json")
+        try:
+            stamp = tuple((os.stat(f).st_mtime_ns, os.stat(f).st_size) for f in (pck, meta))
+        except OSError:
+            return None
+        with self.lock:
+            if stamp != self.stamp:
+                try:
+                    with open(pck, "rb") as handle:
+                        body = handle.read()
+                    with open(meta, "r", encoding="utf-8") as handle:
+                        version = str(json.load(handle)["version"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    return None
+                if not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){1,3}", version):
+                    return None
+                self.data = {"body": body, "info": {"version": version, "sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}}
+                self.stamp = stamp
+            return self.data
+
+
 MAX_BODY = 2048
 MAX_PLAYERS_PER_ROOM = 12
 MAX_ROOMS = 60
@@ -458,7 +505,7 @@ class Suggestions:
             return {"ok": True, "marked": count}
 
 
-def make_handler(lobby, behind_proxy, game, suggestions):
+def make_handler(lobby, behind_proxy, game, suggestions, native):
     routes = {
         "/api/join": lambda data, ip: lobby.join(data, ip),
         "/api/state": lambda data, ip: lobby.state(data),
@@ -521,6 +568,24 @@ def make_handler(lobby, behind_proxy, game, suggestions):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def reply_download(self, path, size, name):
+            """A big file, sent a piece at a time so it is never held in memory."""
+            with open(path, "rb") as handle:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                if self.command == "HEAD":
+                    return
+                try:
+                    shutil.copyfileobj(handle, self.wfile, 65536)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True
+
         def reply_game(self, data):
             zipped = "gzip" in self.headers.get("Accept-Encoding", "")
             body = data["gzip"] if zipped else data["body"]
@@ -549,6 +614,15 @@ def make_handler(lobby, behind_proxy, game, suggestions):
                 else:
                     self.reply_game(data)
                 return
+            if path in ("/native/version.json", "/native/game.pck"):
+                data = native.load()
+                if not data:
+                    self.reply_json(404, {"error": "No app update has been published yet."})
+                elif path == "/native/version.json":
+                    self.reply_json(200, data["info"])
+                else:
+                    self.reply_file(data["body"], "application/octet-stream")
+                return
             if path == "/api/suggestions":
                 try:
                     suggestions.check_admin(self.headers.get("Authorization", ""), self.client_ip())
@@ -566,6 +640,11 @@ def make_handler(lobby, behind_proxy, game, suggestions):
                     info = data["info"] if data else {"version": "coming soon", "size": 0}
                     page = page.replace(b"{{VERSION}}", info["version"].encode())
                     page = page.replace(b"{{SIZE}}", f"{info['size'] / 1048576:.1f}".encode())
+                    setup, button = native.installer(), ""
+                    if setup:
+                        button = (f'<a href="/download/windows">\u229e Windows app<small>Installer, {setup[1] / 1048576:.0f} MB, updates itself. '
+                                  'Windows may warn because it is not signed yet.</small></a>')
+                    page = page.replace(b"{{WINDOWS}}", button.encode())
                     self.reply_file(page, "text/html; charset=utf-8")
                     return
             elif path == "/download":
@@ -573,6 +652,11 @@ def make_handler(lobby, behind_proxy, game, suggestions):
                 if data:
                     safe = re.sub(r"[^0-9.]", "", data["info"]["version"]) or "latest"
                     self.reply_file(data["body"], "text/html; charset=utf-8", f"city-run-3d-v{safe}.html")
+                    return
+            elif path == "/download/windows":
+                setup = native.installer()
+                if setup:
+                    self.reply_download(*setup)
                     return
             elif path == "/download/launcher":
                 body = site_file("city-run-launcher.html")
@@ -639,10 +723,11 @@ def github_store():
                        os.environ.get("IDEAS_GITHUB_BRANCH", "ideas-data"), api=os.environ.get("IDEAS_GITHUB_API", "https://api.github.com"))
 
 
-def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE, suggestions=None):
+def build_server(host, port, lobby=None, behind_proxy=False, game_file=GAME_FILE, suggestions=None, native_dir=NATIVE_DIR):
     lobby = lobby or Lobby()
     suggestions = suggestions or Suggestions(SUGGEST_FILE, remote=github_store())
-    return Server((host, port), make_handler(lobby, behind_proxy, GameStore(game_file), suggestions)), lobby
+    handler = make_handler(lobby, behind_proxy, GameStore(game_file), suggestions, NativeStore(native_dir))
+    return Server((host, port), handler), lobby
 
 
 def main():

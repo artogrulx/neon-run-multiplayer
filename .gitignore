@@ -6,3 +6,5 @@ desktop/node_modules/
 desktop/dist/
 desktop/app/
 desktop/smoke.json
+native/.godot/
+native/build/
