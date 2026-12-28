@@ -22,14 +22,14 @@ const Social = preload("res://game/social.gd")
 const Controller = preload("res://game/controller.gd")
 const Rockets = preload("res://game/rockets.gd")
 
-const GAME_VERSION := "2.4.0"  # the web game this matches
+const GAME_VERSION := "2.5.0"  # the web game this matches
 const SAVE := "user://save.json"
 const PAD_BUTTONS := {JOY_BUTTON_A: 0, JOY_BUTTON_B: 1, JOY_BUTTON_X: 2, JOY_BUTTON_Y: 3, JOY_BUTTON_LEFT_SHOULDER: 4, JOY_BUTTON_RIGHT_SHOULDER: 5,
 	JOY_BUTTON_BACK: 8, JOY_BUTTON_START: 9, JOY_BUTTON_LEFT_STICK: 10, JOY_BUTTON_RIGHT_STICK: 11, JOY_BUTTON_DPAD_UP: 12, JOY_BUTTON_DPAD_DOWN: 13,
 	JOY_BUTTON_DPAD_LEFT: 14, JOY_BUTTON_DPAD_RIGHT: 15, JOY_BUTTON_GUIDE: 16, JOY_BUTTON_TOUCHPAD: 17}
 const KEY_NAMES := {"up": "arrowup", "down": "arrowdown", "left": "arrowleft", "right": "arrowright"}
 
-var version := "0.4.0"
+var version := "0.5.0"
 var world: World
 var air: Vehicles  # planes, helicopters, the flying car and the speedboat
 var fun: Fun
@@ -732,9 +732,11 @@ func _process(dt: float) -> void:
 	atmosphere.update(dt)
 
 func _physics(dt: float) -> void:
-	var turn := clampf(_key("d", "arrowright") - _key("a", "arrowleft") + axis(0) + buttons[15] - buttons[14], -1, 1)
-	var forward := maxf(maxf(_key("w", "arrowup"), buttons[7]), maxf(buttons[12], maxf(0, -axis(1)) * 0.65))
-	var backward := maxf(maxf(_key("s", "arrowdown"), buttons[6]), maxf(buttons[13], maxf(0, axis(1)) * 0.65))
+	var turn := clampf(_key("d", "arrowright") - _key("a", "arrowleft") + axis(0), -1, 1)
+	# 2.5.0: the left stick only steers; gas and brake are on the triggers (stick up/down stays for pads we can't read)
+	var stick_y := 0.0 if pad < 0 or Input.is_joy_known(pad) else axis(1)
+	var forward := maxf(maxf(_key("w", "arrowup"), buttons[7]), maxf(0, -stick_y) * 0.65)
+	var backward := maxf(maxf(_key("s", "arrowdown"), buttons[6]), maxf(0, stick_y) * 0.65)
 	var boost_held: bool = (_key("b") > 0 or buttons[5] > 0.4) if air.on else (_key("shift") > 0 or buttons[1] > 0.4)
 	var use_boost: bool = not on_foot() and boost_held and boost_energy > 1
 	if _first("p", "escape") or _gp(9):
@@ -749,7 +751,14 @@ func _physics(dt: float) -> void:
 			switch_mode()
 	if _first("c") or _gp(11):
 		cam_mode = (cam_mode + 1) % (3 if on_foot() or (air.on and air.type != "flycar") else 4)
-	if _first("k"):
+	if not interiors.talking:  # d-pad: up horn, down magnet, left/right change the song
+		if _gp(12):
+			honk()
+		if _gp(14):
+			change_song(-1)
+		if _gp(15):
+			change_song(1)
+	if _first("k") or (_gp(13) and not interiors.talking):
 		magnet_on = not magnet_on
 		settings.magnet = 1 if magnet_on else 0
 		save()
@@ -773,7 +782,10 @@ func _physics(dt: float) -> void:
 			foot_jump = 0.01
 			rumble(50, 0.09)
 		elif not on_foot() and not air.on:
-			_car_jump()
+			if not _tube.is_empty() and car_y > 4:
+				_take_off({})
+			else:
+				_car_jump()
 	rockets.step(dt)
 	boost_energy = minf(100, boost_energy + ((-11.0 if air.on else -23.0) if use_boost else 11.0) * dt)
 	boosting = use_boost
@@ -857,9 +869,10 @@ func _drive(dt: float, turn: float, forward: float, backward: float, use_boost: 
 		_tube_ride(dt, turn)
 	var surface: Variant = null if not _gliding.is_empty() else world.sky_track_height(car_pos.x, car_pos.z, car_y)
 	var using = null
-	if _tube.is_empty() and _gliding.is_empty() and surface != null and not world.track_hit.is_empty():
+	if _tube.is_empty() and _gliding.is_empty() and surface != null and not world.track_hit.is_empty() and (not world.track_hit.track.get("slide", false) or surface > 1.5):
 		_tube = {"track": world.track_hit.track, "i": world.track_hit.i, "wall": 7.0}
-	elif not _tube.is_empty() and surface == null and car_y < 1:
+		toast("🌈 RAINBOW %s! Up high, press ✕ / Space to fly anywhere" % ("SLIDE" if _tube.track.get("slide", false) else "RAMP"))
+	elif not _tube.is_empty() and ((surface == null and car_y < 1) or (_tube.track.get("slide", false) and car_y < 0.6)):
 		_tube = {}
 	if rc.h != null and (surface == null or rc.h >= surface):
 		surface = rc.h
@@ -984,37 +997,70 @@ func _sky_dive() -> void:
 	_tube = {}
 	if found.is_empty():
 		return
-	_gliding = {"f": found, "v": maxf(speed, 40)}
-	car_vy = 11
+	heading = PI
+	_take_off(found)
+	show_stunt("SKY DIVE!", "Follow the rings, or steer and fly anywhere", 3)
+	fun.stunt_event = 3
+
+# 2.5.0: off a rainbow ramp you can fly anywhere. f is a tube's ring course, followed until you take over.
+func _take_off(f: Dictionary) -> void:
+	_tube = {}
+	_gliding = {"f": f, "v": maxf(speed, 40), "free": f.is_empty()}
+	car_vy = 12
 	on_ground = false
 	airtime = 0
 	air_spin = 0
-	heading = PI
 	boost_energy = 100
-	show_stunt("SKY DIVE!", "Fly through the rings and hit the target", 3)
-	fun.stunt_event = 3
-	fun.burst(car_pos.x, car_y + 3, car_pos.z, "confetti", 80, 16)
+	fun.burst(car_pos.x, car_y + 3, car_pos.z, "confetti", 60, 14)
 	sfx("launch")
 	rumble(300, 0.5)
 	flash_light(Color8(67, 255, 230), 700)
+	if f.is_empty():
+		toast("🪽 FLY ANYWHERE! ✕ / Space up · L2 / S down")
 
-# Gliding: steer freely; hands off, the glider follows the rings by itself. Gas dives, brake floats.
+func honk() -> void:
+	sfx("horn")
+	rumble(120, 0.2)
+	toast("📯 BEEP BEEP!")
+
+func change_song(d: int) -> void:
+	if testing():
+		return
+	sound.step(d)
+	if not sound.playing:
+		sound.play()
+	settings.music = 1
+	settings.track = sound.track
+	save()
+	toast(("⏭ " if d > 0 else "⏮ ") + sound.track_name())
+
+# Gliding: hands off, a ring course flies itself. Steer or press ✕ and you fly anywhere: ✕ climbs, brake comes down.
 func _glide_steer(dt: float, turn: float, forward: float, backward: float) -> void:
 	var f: Dictionary = _gliding.f
-	var u: float = car_pos.z - f.z0
+	var climb := _key("space") > 0 or buttons[0] > 0.4
+	if not _gliding.free and (absf(turn) > 0.2 or climb):
+		_gliding.free = true
 	_gliding.v += ((92.0 if boosting else (54.0 if forward > 0.3 else (24.0 if backward > 0.3 else 38.0))) - _gliding.v) * minf(1, dt * 2)
 	speed = _gliding.v
 	if absf(turn) > 0.2:
 		heading -= turn * dt * 1.5
-	else:
-		var ahead: Dictionary = fun.finale_at(f, u + 32)
+	elif not _gliding.free:
+		var ahead: Dictionary = fun.finale_at(f, car_pos.z - f.z0 + 32)
 		heading += turn_toward(heading, atan2(-(ahead.x - car_pos.x), -32)) * minf(1, dt * 1.8)
-	var sink: float = (fun.finale_at(f, u + 25).y - car_y) / (25.0 / maxf(20, _gliding.v)) if u < f.length - 20 else -16.0
-	car_vy += (maxf(-30, minf(-4, sink)) - car_vy) * minf(1, dt * 2)
+	var vy := 18.0 if climb else (-18.0 if backward > 0.3 else -3.0)
+	if not _gliding.free:
+		var u: float = car_pos.z - f.z0
+		var sink: float = (fun.finale_at(f, u + 25).y - car_y) / (25.0 / maxf(20, _gliding.v)) if u < f.length - 20 else -16.0
+		vy = maxf(-30, minf(-4, sink))
+	elif car_y > 6 and world.hit_obstacle(car_pos.x, car_pos.z, 3, car_y - 3):
+		vy = 18.0  # lift over roofs rather than sink into them
+	if car_y > 600:
+		vy = minf(vy, 0)
+	car_vy += (vy - car_vy) * minf(1, dt * (3.0 if _gliding.free else 2.0))
 
 func _end_glide() -> void:
 	var f: Dictionary = _gliding.f
-	var d := Vector2(car_pos.x - f.x, car_pos.z - f.z).length()
+	var d := INF if f.is_empty() else Vector2(car_pos.x - f.x, car_pos.z - f.z).length()
 	_gliding = {}
 	airtime = 0
 	speed = minf(speed, 26)
@@ -1029,8 +1075,8 @@ func _end_glide() -> void:
 		toast("Touchdown!")
 
 func _walk(dt: float) -> void:
-	var move_forward := _key("w", "arrowup") - _key("s", "arrowdown") - axis(1) + buttons[12] - buttons[13]
-	var move_right := _key("d", "arrowright") - _key("a", "arrowleft") + axis(0) + buttons[15] - buttons[14]
+	var move_forward := _key("w", "arrowup") - _key("s", "arrowdown") - axis(1)
+	var move_right := _key("d", "arrowright") - _key("a", "arrowleft") + axis(0)
 	var length := Vector2(move_forward, move_right).length()
 	var running := _key("shift") > 0 or buttons[1] > 0.4
 	var start := foot_pos

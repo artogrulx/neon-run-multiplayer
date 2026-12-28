@@ -99,6 +99,11 @@ func paint_world(c: CanvasItem, size: Vector2, mid: Vector2, scale: float) -> vo
 	for f in g.fun.finales:
 		for ring in [[15, "#e5484d"], [10, "#f4f6fb"], [5, "#e5484d"]]:
 			c.draw_circle(to.call(f.x, f.z), maxf(1, ring[0] * scale), Color(ring[1]))
+	for t in g.world.slides:
+		var path := PackedVector2Array()
+		for q in t.points:
+			path.append(to.call(q.x, q.z))
+		c.draw_polyline(path, Color("#ff70b2"), maxf(1, t.width * 2 * scale))
 	for t in g.world.sky_tracks:
 		var e: Dictionary = t.entrance
 		c.draw_rect(Rect2(to.call(e.x - t.width, minf(e.z0, e.z1)), Vector2(t.width * 2, absf(e.z1 - e.z0)) * scale), Color(0.43, 0.59, 0.65, 0.9))

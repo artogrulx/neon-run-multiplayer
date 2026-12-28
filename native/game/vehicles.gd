@@ -475,7 +475,7 @@ func fly(dt: float, turn: float, forward: float, backward: float, thr_up: float,
 		speed += (target - speed) * minf(1, dt * ((0.45 if bo else 0.12) if target > speed else 0.3))
 		if grounded and thr_down > 0.5:
 			speed = maxf(0, speed - 26 * dt)
-		var pin := clampf(climb + g.axis(1), -1, 1)
+		var pin := clampf(climb, -1, 1)
 		pitch += (((0.2 if speed > stall and pin > 0.2 else 0.0) if grounded else pin * 0.5) - pitch) * minf(1, dt * (3.0 if grounded else 1.8))
 		if grounded:
 			g.heading -= turn * dt * minf(1, speed / 9) * 0.8

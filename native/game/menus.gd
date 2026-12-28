@@ -78,7 +78,7 @@ func _controls() -> GridContainer:
 	grid.add_theme_constant_override("h_separation", 18)
 	grid.add_theme_constant_override("v_separation", 1)
 	for pair in [["WASD / arrows", "drive"], ["Left stick", "steer"], ["R2 / L2", "gas / brake"], ["✕ / Space", "jump"], ["○ / Shift", "boost"], ["□ / R", "build ramp"],
-			["△ / E", "walk / drive"], ["R3 / C", "camera view (the last one is the driver's / pilot's seat)"], ["V / ○ twice", "rockets"], ["K", "magnet field"], ["Map click", "drop a pin"],
+			["△ / E", "walk / drive"], ["R3 / C", "camera view (the last one is the driver's / pilot's seat)"], ["V / ○ twice", "rockets"], ["K", "magnet field"], ["D-pad", "↑ horn · ↓ magnet · ← → song"], ["✕ on a rainbow", "fly anywhere"], ["Map click", "drop a pin"],
 			["L1 R1 / Z X", "signals"], ["Right stick / mouse drag", "look around"], ["L3 / L", "headlights"], ["Touchpad click", "map"], ["Create / Q", "island map"]]:
 		var line := RichTextLabel.new()
 		line.bbcode_enabled = true

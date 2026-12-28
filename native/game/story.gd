@@ -343,7 +343,7 @@ func _busted() -> void:
 func _player_tube() -> Dictionary:
 	if g.on_foot() or g.gliding():
 		return {}
-	if not g._tube.is_empty():
+	if not g._tube.is_empty() and not g._tube.track.get("slide", false):
 		return {"track": g._tube.track, "i": g._tube.i}
 	if g.car_y > 0.6:
 		for t in g.world.sky_tracks:

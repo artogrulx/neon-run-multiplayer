@@ -38,6 +38,7 @@ var city_shapes: Array = []
 var decks: Array = []
 var sky_tracks: Array = []
 var track_hit: Dictionary = {}
+var slides: Array = []  # 2.5.0: the playground rainbow slides, built and dropped with their districts
 var ring_palms: Array = []
 var spiral_lines: Array = []  # [from, to] pairs for the maps
 var chunks := {}  # Vector2i -> {node, obs, decks, blds, aircraft, bob}
@@ -748,7 +749,86 @@ func sky_track_height(x: float, z: float, current: float) -> Variant:
 					score = v
 					best = h
 					track_hit = {"track": track, "i": i}
+	for track in slides:
+		var pts: PackedVector3Array = track.points
+		if absf(z - pts[0].z) >= track.width or x < pts[0].x - track.width or x > pts[pts.size() - 1].x + track.width:
+			continue
+		for i in pts.size() - 1:
+			var a := pts[i]
+			var b := pts[i + 1]
+			var t := clampf((x - a.x) / (b.x - a.x), 0, 1)
+			var d := Vector2(x - a.x - (b.x - a.x) * t, z - a.z).length()
+			var h := a.y + (b.y - a.y) * t
+			if d < track.width and h - current <= 1.6 and current - h <= 2.6:
+				var v := d + absf(h - current) * 0.6
+				if v < score:
+					score = v
+					best = h
+					track_hit = {"track": track, "i": i}
 	return best
+
+# ---- 2.5.0: a drivable rainbow slide in every playground district: up, over the top, and down two bumps.
+const RAINBOW := ["#ff4d4d", "#ff9f1c", "#ffe14d", "#4cd964", "#2ec4ff", "#5b6cff", "#b45cff"]
+const SLIDE_LEN := 180.0
+const SLIDE_H := 30.0
+var _slide_mat: StandardMaterial3D
+
+static func _slide_y(t: float) -> float:
+	if t < 0.4:
+		var up := t / 0.4
+		return SLIDE_H * up * up * (3 - 2 * up)
+	if t < 0.5:
+		return SLIDE_H
+	var s := (t - 0.5) / 0.5
+	return SLIDE_H * (1 - s * s * (3 - 2 * s)) + 3 * pow(sin(s * PI * 3), 2) * (1 - s)
+
+func _rainbow_slide(c: Dictionary, b: L.Batch, x0: float, z: float, rec: Variant) -> void:
+	if rec != null:
+		for k in 14:
+			rec.append({"x": x0 + SLIDE_LEN * (k + 0.5) / 14, "z": z, "w": SLIDE_LEN / 14, "d": 10.8, "y": _slide_y((k + 0.5) / 14) + 0.1, "c": RAINBOW[k % 7]})
+		return
+	var n := 60
+	var points := PackedVector3Array()
+	for i in n + 1:
+		points.append(Vector3(x0 + SLIDE_LEN * i / n, _slide_y(float(i) / n), z))
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var quad := func(p: Vector3, q: Vector3, r: Vector3, s: Vector3, hex: String) -> void:
+		for v in [p, q, r, q, s, r]:
+			st.set_color(Color(hex))
+			st.add_vertex(v)
+	for i in n:
+		var p := points[i]
+		var q := points[i + 1]
+		for k in 7:
+			var a := Vector3(0, 0.04, -5.25 + k * 1.5)
+			var w := Vector3(0, 0, 1.5)
+			quad.call(p + a, q + a, p + a + w, q + a + w, RAINBOW[k])
+		for side in [-5.4, 5.4]:
+			var a := Vector3(0, 0, side)
+			var up := Vector3(0, 1.2, 0)
+			quad.call(p + a, q + a, p + a + up, q + a + up, "#ffffff" if i % 2 else "#ff70b2")
+	if _slide_mat == null:
+		_slide_mat = StandardMaterial3D.new()
+		_slide_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_slide_mat.vertex_color_use_as_albedo = true
+		_slide_mat.vertex_color_is_srgb = true
+		_slide_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	c.node.add_child(L.node(st.commit(), _slide_mat))
+	for k in 3:
+		var t := 0.42 + k * 0.04
+		var hoop := L.node(L.torus(7.5, 0.4, 6, 24), L.basic(RAINBOW[k * 2]), Vector3(x0 + SLIDE_LEN * t, _slide_y(t) + 2, z))
+		hoop.rotation.y = PI / 2
+		c.node.add_child(hoop)
+	for i in range(12, 49, 6):
+		var p := points[i]
+		if p.y < 8:
+			continue
+		_cbox(b, p.x, (p.y - 1) / 2, z, 0.9, p.y - 1, 0.9, L.mat("#eef2f7"))
+		_chunk_obs(c, {"x": p.x, "z": z, "w": 0.45, "d": 0.45, "top": p.y - 5})  # well under the road
+	var track := {"points": points, "width": 7.0, "slide": true}
+	slides.append(track)
+	c.get_or_add("tracks", []).append(track)
 
 # The sides and the tall end of an entrance ramp are solid.
 func entrance_blocked(x: float, z: float, y: float) -> bool:
@@ -888,6 +968,8 @@ func _city_chunk(c: Dictionary, b: L.Batch, cx: int, cz: int, rec: Variant, R: D
 	var plant_hex := hex_of("#547c67")
 	var dry: bool = rec != null
 	var tree := func(x: float, z: float, s: float) -> void:
+		if sky_clear(x, z, 3, 3, 200) == 0.0:  # the foot of a rainbow tube stays clear
+			return
 		if dry:
 			rec.append({"x": x, "z": z, "r": 2.7 * s, "y": 5 * s, "round": true, "c": "#8ccaa4"})
 			return
@@ -949,7 +1031,8 @@ func _city_chunk(c: Dictionary, b: L.Batch, cx: int, cz: int, rec: Variant, R: D
 					var pz: float = bz + dz * 4.8
 					var bk := (bi * 7 + bj) * 4 + slot
 					if slot == lot_slot:
-						_lot(b, px, pz, 0.0 if dz > 0 else PI, 9.6, 9.6, false, rec, dry)
+						if sky_clear(px, pz, 9.6, 9.6, 200) != 0.0:
+							_lot(b, px, pz, 0.0 if dz > 0 else PI, 9.6, 9.6, false, rec, dry)
 						continue
 					if L.seeded(gi, gj, 50 + slot) < 0.13:
 						tree.call(px, pz, 0.68)
@@ -1215,6 +1298,7 @@ func make_district(cx: int, cz: int, rec: Variant = null) -> Dictionary:
 					rec.append({"x": x + 12, "z": z, "w": 2.0, "d": 20.0, "y": 21.0, "c": hex_of("#73949d")})
 				else:
 					b.add(L.torus(9, 1, 6, 16), play, Transform3D(Basis.from_euler(Vector3(0, PI / 2, 0)), Vector3(x + 12, 12, z)))
+			_rainbow_slide(c, b, cx * CHUNK + 50.0, cz * CHUNK + 215.0, rec)
 		"mountains":
 			_mountains(c, b, cx, cz, rec)
 		"airfield":
@@ -1283,6 +1367,12 @@ func stream_world(x: float, z: float, all := false) -> void:
 		c.node.queue_free()
 		for o in c.obs:
 			remove_obstacle(o)
+		for t in c.get("tracks", []):
+			for n in range(slides.size() - 1, -1, -1):
+				if is_same(slides[n], t):
+					slides.remove_at(n)
+			if g and not g._tube.is_empty() and is_same(g._tube.track, t):
+				g._tube = {}
 		for d in c.decks:
 			for n in range(decks.size() - 1, -1, -1):
 				if is_same(decks[n], d):
