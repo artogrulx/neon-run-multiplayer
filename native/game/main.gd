@@ -22,7 +22,7 @@ const Social = preload("res://game/social.gd")
 const Controller = preload("res://game/controller.gd")
 const Rockets = preload("res://game/rockets.gd")
 
-const GAME_VERSION := "2.5.0"  # the web game this matches
+const GAME_VERSION := "2.5.1"  # the web game this matches
 const SAVE := "user://save.json"
 const PAD_BUTTONS := {JOY_BUTTON_A: 0, JOY_BUTTON_B: 1, JOY_BUTTON_X: 2, JOY_BUTTON_Y: 3, JOY_BUTTON_LEFT_SHOULDER: 4, JOY_BUTTON_RIGHT_SHOULDER: 5,
 	JOY_BUTTON_BACK: 8, JOY_BUTTON_START: 9, JOY_BUTTON_LEFT_STICK: 10, JOY_BUTTON_RIGHT_STICK: 11, JOY_BUTTON_DPAD_UP: 12, JOY_BUTTON_DPAD_DOWN: 13,
@@ -375,7 +375,7 @@ func hit_obstacle(x: float, z: float, r: float, y: Variant = null) -> bool:
 func free_spot(x: float, z: float, r: float, y: Variant = null) -> Vector2:
 	if not world.hit_obstacle(x, z, r, y):
 		return Vector2(x, z)
-	for d in range(1, 41):
+	for d in range(1, 131):
 		for k in 16:
 			var a := k / 16.0 * TAU
 			var nx := x + cos(a) * d
@@ -904,6 +904,9 @@ func _drive(dt: float, turn: float, forward: float, backward: float, use_boost: 
 	if was_air and on_ground:
 		fun.land_car()
 	_update_car_lights(backward > 0.1 and speed > -0.3, speed < -0.3)
+	var off := world.slide_off_mountains(car_pos.x, car_pos.z, 1.8, car_y)
+	car_pos.x = off.x
+	car_pos.z = off.y
 	if on_ground and world.hit_obstacle(car_pos.x, car_pos.z, 1.8, car_y):  # never stay stuck inside something
 		var q := free_spot(car_pos.x, car_pos.z, 2, car_y)
 		car_pos.x = q.x

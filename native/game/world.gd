@@ -108,6 +108,31 @@ func remove_obstacle(o: Dictionary) -> void:
 				if is_same(list[n], o):
 					list.remove_at(n)
 
+# A mountain is a seven-sided cone. This is how far its rock reaches from the middle, in the direction of (x, z), at height y.
+func mountain_reach(o: Dictionary, x: float, z: float, y := 0.0) -> float:
+	var cone: Dictionary = o.cone
+	var seg := TAU / 7.0
+	var a := fposmod(atan2(x - o.x, z - o.z) - cone.rot, seg)
+	return cone.r * maxf(0.0, cone.h - 1 - y) / cone.h * cos(seg / 2) / cos(a - seg / 2)
+
+# You can't sink into the rock from above either: whatever comes down on a slope is moved out to its surface.
+func slide_off_mountains(x: float, z: float, r: float, y: float) -> Vector2:
+	var at := Vector2(x, z)
+	for turn in 4:
+		var again := false
+		for o in _grid.get(Vector2i(floori(at.x / 32.0), floori(at.y / 32.0)), []):
+			if not o.has("cone") or y > o.top:
+				continue
+			var out := at - Vector2(o.x, o.z)
+			var edge := mountain_reach(o, at.x, at.y, y) + r
+			if out.length() >= edge:
+				continue
+			at = Vector2(o.x, o.z) + (out.normalized() if out != Vector2.ZERO else Vector2.RIGHT) * (edge + 0.01)
+			again = true
+		if not again:
+			break
+	return at
+
 # Is there something solid within r of (x, z)? y: pass the height to fly over things (null = on the ground).
 func hit_obstacle(x: float, z: float, r: float, y: Variant = null) -> bool:
 	var reach := maxf(0.0, r - 4.0)
@@ -116,7 +141,7 @@ func hit_obstacle(x: float, z: float, r: float, y: Variant = null) -> bool:
 			for b in _grid.get(Vector2i(i, j), []):
 				if y != null and y > b.top + 0.5:
 					continue
-				if absf(x - b.x) < b.w + r and absf(z - b.z) < b.d + r:
+				if absf(x - b.x) < b.w + r and absf(z - b.z) < b.d + r and (not b.has("cone") or Vector2(x - b.x, z - b.z).length() < mountain_reach(b, x, z, 0.0 if y == null else y) + r):
 					return true
 	var rr := Vector2(x, z).length()
 	if rr > 11800:  # the open sea can be sailed; up in the air there is no edge
@@ -128,7 +153,7 @@ func hit_obstacle(x: float, z: float, r: float, y: Variant = null) -> bool:
 # A building tall enough to hide the player from the camera.
 func view_blocked(x: float, z: float, y: float) -> bool:
 	for b in _grid.get(Vector2i(floori(x / 32.0), floori(z / 32.0)), []):
-		if b.w > 2 and y < b.top and absf(x - b.x) < b.w + 0.6 and absf(z - b.z) < b.d + 0.6:
+		if b.w > 2 and y < b.top and absf(x - b.x) < b.w + 0.6 and absf(z - b.z) < b.d + 0.6 and (not b.has("cone") or Vector2(x - b.x, z - b.z).length() < mountain_reach(b, x, z, y) + 0.6):
 			return true
 	return false
 
@@ -1200,7 +1225,7 @@ func _mountains(c: Dictionary, b: L.Batch, cx: int, cz: int, rec: Variant) -> vo
 		var turn := Basis.from_euler(Vector3(0, L.seeded(cx, i, cz) * 3, 0))
 		b.add(_cone7, L.mat("#7d8791" if i % 2 else "#5f6872", 0, 0.95), Transform3D(turn * Basis.from_scale(Vector3(r, h, r)), Vector3(x, h / 2 - 1, z)))
 		b.add(_cone7, L.mat("#f2f6fb", 0, 0.85), Transform3D(turn * Basis.from_scale(Vector3(r * 0.385, h * 0.36, r * 0.385)), Vector3(x, h * 0.82 - 1, z)))
-		_chunk_obs(c, {"x": x, "z": z, "w": r * 0.55, "d": r * 0.55, "top": h})
+		_chunk_obs(c, {"x": x, "z": z, "w": r, "d": r, "top": h - 1, "cone": {"r": r, "h": h, "rot": L.seeded(cx, i, cz) * 3}})
 	for i in 14:
 		var x := x0 + 28 + L.seeded(cx, cz, i * 5 + 40) * 224
 		var z := z0 + 28 + L.seeded(cz, cx, i * 5 + 41) * 224

@@ -536,6 +536,13 @@ func fly(dt: float, turn: float, forward: float, backward: float, thr_up: float,
 		alt = minf(alt, 1500 if fc else 2000)
 	g.car_y = alt
 	g.on_ground = alt <= 0.03
+	var off: Vector2 = g.world.slide_off_mountains(g.car_pos.x, g.car_pos.z, 3.4 if type == "plane" else 2.4, alt)
+	if off != Vector2(g.car_pos.x, g.car_pos.z):
+		g.car_pos.x = off.x
+		g.car_pos.z = off.y
+		if vy < -16 or (type == "plane" and absf(speed) > 16):
+			crash("💥 You hit a mountain!")
+			return
 	var step := speed * dt * cos(pitch)
 	var nx: float = g.car_pos.x - sin(g.heading) * step
 	var nz: float = g.car_pos.z - cos(g.heading) * step
